@@ -8,6 +8,15 @@
 # libtorrent-rasterbar dylibbundler
 set -e
 cd "$(dirname "$0")/.."
+# The API URLs are compiled in: without a .env the catalogue has no API.
+# Defaults: the public endpoints web/.env.example uses.
+if [[ ! -f .env ]]; then
+  sed -e 's#^MAIN_VITE_API_URL=$#MAIN_VITE_API_URL=https://hydra-api-us-east-1.losbroxas.org#' \
+      -e 's#^MAIN_VITE_AUTH_URL=$#MAIN_VITE_AUTH_URL=https://auth.hydralauncher.gg#' \
+      -e 's#^MAIN_VITE_CHECKOUT_URL=$#MAIN_VITE_CHECKOUT_URL=https://checkout.hydralauncher.gg#' \
+      .env.example > .env
+  echo "created .env with the public API URLs"
+fi
 BRIDGE=crates/hydra-torrent/bridge/prebuilt/macos/lib/libhydra_torrent_bridge.dylib
 [[ -f $BRIDGE ]] || tools/build-torrent-bridge-macos.sh
 cargo build --release -p hydra-gpui
