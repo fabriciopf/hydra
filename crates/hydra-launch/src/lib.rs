@@ -23,6 +23,7 @@ pub mod power_save;
 mod process_snapshot;
 pub mod processes;
 pub mod shortcut;
+pub mod sikarugir;
 pub mod steam_protocol;
 mod store_copies;
 pub mod tools;
@@ -823,6 +824,30 @@ pub fn launch_game(
         // A direct launch when umu-run and Wine fail.
     }
 
+    if cfg!(target_os = "macos") && is_windows_executable(executable) {
+        // A Windows game on macOS runs in a Sikarugir wrapper
+        let wrapper = sikarugir::ensure_wrapper(&key, game, prefs).map_err(|error| {
+            log::error!("Sikarugir wrapper unavailable for {key}: {error}");
+            launcher_status::report_umu(&key, launcher_status::UmuStatus::Failed(error.clone()));
+            error
+        })?;
+        universelan::start_server(&key, std::path::Path::new(executable));
+        let pid =
+            sikarugir::launch(&wrapper, &key, executable, launch_options).map_err(|error| {
+                launcher_status::report_umu(
+                    &key,
+                    launcher_status::UmuStatus::Failed(error.clone()),
+                );
+                error
+            })?;
+        launcher_status::report_umu(&key, launcher_status::UmuStatus::Ready);
+        if let Some(overlay) = overlay {
+            overlay.started(Some(pid));
+        }
+        watcher::remember_launched_pid(&key, pid);
+        return Ok(Launch::Started(Some(pid)));
+    }
+
     universelan::start_server(&key, std::path::Path::new(executable));
     let pid = launch_natively(
         executable,
@@ -997,6 +1022,24 @@ pub fn close_game(db: &Db, shop: &str, object_id: &str) {
         .get("executablePath")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
+    if cfg!(target_os = "macos") && executable.is_some_and(is_windows_executable) {
+        // The game runs in a Sikarugir wrapper: stop the wrapper's Wine
+        let prefs: Option<Value> = db.get(keys::USER_PREFERENCES);
+        let wrapper =
+            sikarugir::chosen_wrapper(game.as_object(), prefs.as_ref().and_then(Value::as_object))
+                .unwrap_or_else(sikarugir::default_wrapper);
+        log::info!(
+            "Closing {key}: stopping the Sikarugir wrapper {}",
+            wrapper.display()
+        );
+        sikarugir::kill_wineserver(&wrapper);
+        #[cfg(unix)]
+        if let Some(pid) = watcher::launched_pid(&key) {
+            let _ = processes::kill_hard(pid);
+        }
+        watcher::forget_launched_pid(&key);
+        return;
+    }
     let mut targets: Vec<String> = game
         .get("trackingExecutablePaths")
         .and_then(Value::as_array)

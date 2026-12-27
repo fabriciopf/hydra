@@ -79,6 +79,10 @@ pub(crate) fn sysinfo_list() -> Vec<ProcessInfo> {
     if !cfg!(windows) {
         kind = kind.with_cwd(UpdateKind::Always);
     }
+    // macOS: a Wine process (Sikarugir) is filed under the game it runs
+    if cfg!(target_os = "macos") {
+        kind = kind.with_cmd(UpdateKind::OnlyIfNotSet);
+    }
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     let mut processes: Vec<ProcessInfo> = system
         .processes()
@@ -105,11 +109,58 @@ pub(crate) fn sysinfo_list() -> Vec<ProcessInfo> {
                 info.inspection_complete = Some(inspection.complete);
             }
             info.name = name;
+            #[cfg(target_os = "macos")]
+            if let Some(game) = wine_game_path(
+                info.exe.as_deref(),
+                p.cmd().first().map(|a| a.to_string_lossy()).as_deref(),
+            ) {
+                if let Some(file) = game.file_name() {
+                    info.name = file.to_string_lossy().into_owned();
+                }
+                info.cwd = game.parent().map(|d| d.to_string_lossy().into_owned());
+                info.pe_executable_path = Some(game.to_string_lossy().into_owned());
+            }
             info
         })
         .collect();
     processes.sort_by(|a, b| a.pid.cmp(&b.pid).then_with(|| a.name.cmp(&b.name)));
     processes
+}
+
+/// The game a Wine process of a Sikarugir wrapper runs: its argv[0], a
+/// macOS path or a Windows one inside the wrapper's prefix.
+#[cfg(any(target_os = "macos", test))]
+fn wine_game_path(exe: Option<&str>, argv0: Option<&str>) -> Option<std::path::PathBuf> {
+    use std::path::{Path, PathBuf};
+    let exe = exe?;
+    let file = Path::new(exe).file_name()?.to_str()?;
+    if !matches!(
+        file,
+        "wine" | "wine64" | "wine-preloader" | "wine64-preloader"
+    ) {
+        return None;
+    }
+    let argv0 = argv0?.trim();
+    if !argv0.to_ascii_lowercase().ends_with(".exe") {
+        return None;
+    }
+    if argv0.starts_with('/') {
+        return Some(PathBuf::from(argv0));
+    }
+    // `C:\dir\game.exe` -> <prefix>/dosdevices/c:/dir/game.exe
+    let bytes = argv0.as_bytes();
+    if bytes.len() < 3 || bytes[1] != b':' || !bytes[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let support = exe.find("/Contents/SharedSupport/")?;
+    let prefix = Path::new(&exe[..support]).join("Contents/SharedSupport/prefix");
+    let mut path = prefix
+        .join("dosdevices")
+        .join(format!("{}:", (bytes[0] as char).to_ascii_lowercase()));
+    for part in argv0[2..].split('\\').filter(|p| !p.is_empty()) {
+        path.push(part);
+    }
+    Some(std::fs::canonicalize(&path).unwrap_or(path))
 }
 
 /// The path a process is filed under: the exe on Windows, cwd + name
@@ -304,4 +355,30 @@ pub fn kill_hard(pid: u32) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod wine_game_tests {
+    use super::wine_game_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn files_a_sikarugir_wine_process_under_its_game() {
+        let wine = "/W/Hydra.app/Contents/SharedSupport/wine/lib/wine/x86_64-unix/wine";
+        assert_eq!(
+            wine_game_path(Some(wine), Some("/Games/My Game/game.exe")),
+            Some(PathBuf::from("/Games/My Game/game.exe"))
+        );
+        assert_eq!(
+            wine_game_path(Some(wine), Some(r"C:\Hydra\x\game.exe")),
+            Some(PathBuf::from(
+                "/W/Hydra.app/Contents/SharedSupport/prefix/dosdevices/c:/Hydra/x/game.exe"
+            ))
+        );
+        assert_eq!(
+            wine_game_path(Some(wine), Some(r"C:\windows\system32\services")),
+            None
+        );
+        assert_eq!(wine_game_path(Some("/usr/bin/zsh"), Some("/a/b.exe")), None);
+    }
 }

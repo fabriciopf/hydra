@@ -45,7 +45,8 @@ pub fn executable_filters() -> Vec<hydra_core::file_explorer::FileFilter> {
     } else {
         vec![FileFilter {
             name: label,
-            extensions: vec!["app".into()],
+            // a Windows .exe runs through Sikarugir
+            extensions: vec!["app".into(), "exe".into()],
         }]
     }
 }

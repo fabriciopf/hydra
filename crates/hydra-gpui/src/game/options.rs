@@ -585,7 +585,7 @@ impl GamePage {
                         )
                         .add_filter(&all_files, &["*"])
                 } else {
-                    dialog.add_filter(&label, &["app"])
+                    dialog.add_filter(&label, &["app", "exe"])
                 };
                 if let Some(folder) = start.filter(|f| f.is_dir()) {
                     dialog = dialog.set_directory(folder);
