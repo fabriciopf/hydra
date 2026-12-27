@@ -24,6 +24,11 @@ APP="${HYDRA_APP_OUT:-target/Hydra.app}"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/hydra "$APP/Contents/MacOS/"
+# Release builds look for 7-Zip next to the executable: without it, extraction
+# that goes through 7-Zip fails.
+cp binaries/7zz "$APP/Contents/MacOS/"
+# Only one of its two architectures comes signed, and signing the app needs both.
+codesign --force --sign - "$APP/Contents/MacOS/7zz"
 if [[ -f packaging/macos/icon.icns ]]; then
   cp packaging/macos/icon.icns "$APP/Contents/Resources/icon.icns"
 fi
