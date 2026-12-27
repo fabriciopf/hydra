@@ -9,6 +9,8 @@ pattern='\.exe'
 # Never suspended: Windows components, stores (downloads) and installers.
 ignore='windows.system32|explorer\.exe|steam\.exe|steamwebhelper|steamservice|EpicGamesLauncher|GalaxyClient|Battle\.net|setup[^\\/]*\.exe|unins[^\\/]*\.exe'
 paused=" "
+# Games that have been frontmost: one still loading is never suspended.
+armed=" "
 
 has() { case "$1" in *" $2 "*) return 0;; *) return 1;; esac; }
 resume_all() { for p in $paused; do kill -CONT "$p" 2>/dev/null; done; }
@@ -33,8 +35,9 @@ while :; do
   if [ -n "$front" ]; then
     for p in $current; do
       if [ "$p" = "$front" ]; then
+        has "$armed" "$p" || armed="$armed$p "
         has "$paused" "$p" && { kill -CONT "$p" 2>/dev/null; paused=${paused/ $p / }; }
-      else
+      elif has "$armed" "$p"; then
         has "$paused" "$p" || { kill -STOP "$p" 2>/dev/null && paused="$paused$p "; }
       fi
     done
