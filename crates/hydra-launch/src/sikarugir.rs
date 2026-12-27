@@ -12,6 +12,9 @@
 //! launcher's own command line drops them, so the wrapper's main program is
 //! pointed at the game (a link under `C:\Hydra`) with the options as its
 //! "Program Flags", and the launcher runs it.
+//!
+//! While a game is not the frontmost app it is suspended
+//! (`pause_in_background.sh`).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,6 +32,10 @@ const TEMPLATE_NEWEST: &str = "https://sikarugir-app.github.io/Template/NewestVe
 const TEMPLATE_RELEASES: &str = "https://github.com/Sikarugir-App/Template/releases/download/v1.0/";
 const ENGINE_LIST: &str = "https://sikarugir-app.github.io/Engines/EngineList.txt";
 const ENGINE_RELEASES: &str = "https://github.com/Sikarugir-App/Engines/releases/download/v1.0/";
+
+const PAUSE_SCRIPT: &str = include_str!("pause_in_background.sh");
+/// The script's `$0`, to find and stop it.
+const PAUSE_NAME: &str = "hydra-pause-background";
 
 fn home() -> PathBuf {
     hydra_core::wine::home()
@@ -448,6 +455,41 @@ pub fn launch(
         wrapper.display()
     );
     crate::spawn_detached(command).map_err(|e| format!("Failed to start Sikarugir: {e}"))
+}
+
+/// Suspends the game while it is in the background, until it closes.
+pub fn pause_in_background() {
+    stop_background_pause();
+    let mut command = Command::new("/bin/bash");
+    command
+        .args(["-c", PAUSE_SCRIPT, PAUSE_NAME])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Err(error) = crate::spawn_detached(command) {
+        log::warn!("Sikarugir games will not pause in the background: {error}");
+    }
+}
+
+/// Ends the pause script and waits for it to resume what it suspended: a
+/// suspended process would outlive its wineserver.
+pub fn stop_background_pause() {
+    let signal = |program: &str| {
+        Command::new(program)
+            .args(["-f", PAUSE_NAME])
+            .stdout(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if !signal("/usr/bin/pkill") {
+        return;
+    }
+    for _ in 0..30 {
+        if !signal("/usr/bin/pgrep") {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// Stops every Wine process of the wrapper.
