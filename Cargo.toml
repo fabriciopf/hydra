@@ -129,4 +129,6 @@ gpui_ce_windows = { git = "https://github.com/hydralauncher/gpui-ce", rev = "d15
 # The Linux renderer, for the mask / transform groups and Chromium's grayscale text
 # (HYDRA-PATCHES.md, "gpui_ce_wgpu 0.3.0").
 gpui_ce_wgpu = { git = "https://github.com/hydralauncher/gpui-ce", rev = "d1506986a1d0a0b92cd9a57e055f53f7f85cb6f5" }
+# macOS: the crates.io Metal backend predates the patched gpui-ce (pass_clip, corner_radii); vendored and fixed.
+gpui_ce_apple = { path = "third_party/gpui_ce_apple" }
 rusty-leveldb = { path = "third_party/rusty-leveldb" }

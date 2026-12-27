@@ -2,10 +2,14 @@
 # Build "Hydra.app" so the dev build launches through LaunchServices
 # like a shipped Mac app. Usage: tools/bundle.sh
 #
-# Not a release build: FFmpeg/dav1d are still linked from Homebrew. Ad-hoc
-# signed only.
+# Self-contained but not notarized: FFmpeg, dav1d, libtorrent and their
+# dependencies are copied from Homebrew into Contents/Frameworks (dylibbundler).
+# Ad-hoc signed only. Needs: brew install ffmpeg pkg-config cmake
+# libtorrent-rasterbar dylibbundler
 set -e
 cd "$(dirname "$0")/.."
+BRIDGE=crates/hydra-torrent/bridge/prebuilt/macos/lib/libhydra_torrent_bridge.dylib
+[[ -f $BRIDGE ]] || tools/build-torrent-bridge-macos.sh
 cargo build --release -p hydra-gpui
 APP="target/Hydra.app"
 rm -rf "$APP"
@@ -14,6 +18,9 @@ cp target/release/hydra "$APP/Contents/MacOS/"
 if [[ -f packaging/macos/icon.icns ]]; then
   cp packaging/macos/icon.icns "$APP/Contents/Resources/icon.icns"
 fi
+cp "$BRIDGE" target/release/
+dylibbundler -od -b -x "$APP/Contents/MacOS/hydra" -d "$APP/Contents/Frameworks" \
+  -p @executable_path/../Frameworks/ -s target/release -s "$(dirname "$BRIDGE")" >/dev/null
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

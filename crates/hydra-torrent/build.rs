@@ -15,12 +15,24 @@ fn main() {
             prebuilt.join("x64-linux/lib"),
             prebuilt.join("x64-linux/lib/libhydra_torrent_bridge.so"),
         ),
+        // macOS has no committed prebuilt: tools/build-torrent-bridge-macos.sh
+        // builds it against Homebrew's libtorrent into bridge/prebuilt/macos/lib.
+        "macos" => (
+            prebuilt.join("macos/lib"),
+            prebuilt.join("macos/lib/libhydra_torrent_bridge.dylib"),
+        ),
         other => panic!("no prebuilt torrent bridge for {other}"),
     };
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     println!("cargo:rerun-if-changed={}", shared.display());
     if target_os == "linux" {
         println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
+    }
+    if target_os == "macos" {
+        if !shared.exists() {
+            panic!("torrent bridge missing: run tools/build-torrent-bridge-macos.sh");
+        }
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path");
     }
     // target/<profile>: the parent of OUT_DIR's `build` folder, in both
     // layouts (target/<profile>/build/<pkg>-<hash>/out and
