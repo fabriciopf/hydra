@@ -20,7 +20,7 @@ fi
 BRIDGE=crates/hydra-torrent/bridge/prebuilt/macos/lib/libhydra_torrent_bridge.dylib
 [[ -f $BRIDGE ]] || tools/build-torrent-bridge-macos.sh
 cargo build --release -p hydra-gpui
-APP="target/Hydra.app"
+APP="${HYDRA_APP_OUT:-target/Hydra.app}"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/hydra "$APP/Contents/MacOS/"

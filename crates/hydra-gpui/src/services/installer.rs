@@ -133,12 +133,17 @@ impl Handles {
     }
 }
 
-/// The game's effective Wine prefix (Linux only).
+/// The game's effective Wine prefix (Linux), or its Sikarugir wrapper's
+/// prefix (macOS).
 fn wine_prefix(db: &Db, game: Option<&Map<String, Value>>, object_id: &str) -> Option<PathBuf> {
+    let prefs: Option<Map<String, Value>> = db.get(keys::USER_PREFERENCES);
+    if cfg!(target_os = "macos") {
+        let wrapper = hydra_launch::sikarugir::wrapper_for(game, prefs.as_ref());
+        return Some(hydra_launch::sikarugir::prefix(&wrapper));
+    }
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let prefs: Option<Map<String, Value>> = db.get(keys::USER_PREFERENCES);
     let roots = hydra_launch::wine::Roots::current()?;
     hydra_launch::wine::effective_prefix(
         &roots,
@@ -656,6 +661,40 @@ fn execute_installer(
     }
 }
 
+/// macOS: the installer runs in the game's Sikarugir wrapper (made first
+/// when missing), tracked until the wrapper's launcher exits.
+#[cfg(target_os = "macos")]
+fn execute_installer(
+    path: &Path,
+    run: &Arc<Run>,
+    game: Option<&Map<String, Value>>,
+) -> LaunchResult {
+    if hydra_core::test_mode::block("installer run") {
+        let _ = (path, run, game);
+        return (false, false);
+    }
+    let prefs: Option<Map<String, Value>> = run.handles.db.get(keys::USER_PREFERENCES);
+    let wrapper = match hydra_launch::sikarugir::ensure_wrapper(&run.key, game, prefs.as_ref()) {
+        Ok(wrapper) => wrapper,
+        Err(error) => {
+            log::error!("[GameInstaller] No Sikarugir wrapper for the installer: {error}");
+            return (false, false);
+        }
+    };
+    let (installer, exit_run) = (path.to_path_buf(), run.clone());
+    std::thread::spawn(move || {
+        let code = match hydra_launch::sikarugir::run_installer(&wrapper, &installer) {
+            Ok(code) => code,
+            Err(error) => {
+                log::error!("[GameInstaller] {error}");
+                None
+            }
+        };
+        exit_run.on_exit(code);
+    });
+    tracked_launch(path, "with Sikarugir")
+}
+
 /// The installer runs (tracked when Hydra can wait for it); a folder
 /// without one opens instead. Returns whether something was
 /// opened.
@@ -726,7 +765,9 @@ pub(crate) fn open_game_installer(handles: Handles, shop: &str, object_id: &str)
                 .as_ref(),
         ),
     );
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    let (launched, tracked) = execute_installer(&installer_path, &run, game.as_ref());
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let (launched, tracked) = open_untracked(&installer_path);
     if !launched || !tracked {
         release_running(&key, started_at);

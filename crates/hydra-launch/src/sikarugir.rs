@@ -55,7 +55,8 @@ fn launcher(wrapper: &Path) -> PathBuf {
     wrapper.join("Contents").join("MacOS").join("launcher")
 }
 
-fn prefix(wrapper: &Path) -> PathBuf {
+/// The wrapper's Wine prefix.
+pub fn prefix(wrapper: &Path) -> PathBuf {
     wrapper
         .join("Contents")
         .join("SharedSupport")
@@ -85,6 +86,69 @@ pub fn chosen_wrapper(
     text(game, WRAPPER_KEY)
         .or_else(|| text(prefs, WRAPPER_KEY))
         .map(PathBuf::from)
+}
+
+/// The wrapper the game runs in (it may not exist yet).
+pub fn wrapper_for(
+    game: Option<&Map<String, Value>>,
+    prefs: Option<&Map<String, Value>>,
+) -> PathBuf {
+    chosen_wrapper(game, prefs).unwrap_or_else(default_wrapper)
+}
+
+/// Runs an installer in the wrapper and waits for it to close: Some(0)
+/// once its Wine process is gone, else the launcher's exit code. The
+/// launcher itself may exit while the program it started still runs.
+pub fn run_installer(wrapper: &Path, installer: &Path) -> Result<Option<i32>, String> {
+    let mut command = Command::new(launcher(wrapper));
+    command.arg(installer);
+    restore_startup_environment(&mut command);
+    if let Some(dir) = installer.parent() {
+        command.current_dir(dir);
+    }
+    log::info!(
+        "Running the installer {} in the Sikarugir wrapper {}",
+        installer.display(),
+        wrapper.display()
+    );
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to start Sikarugir: {e}"))?;
+    let target = std::fs::canonicalize(installer).unwrap_or_else(|_| installer.to_path_buf());
+    let running = || {
+        crate::processes::list().iter().any(|p| {
+            p.pe_executable_path.as_deref().is_some_and(|pe| {
+                std::fs::canonicalize(pe).unwrap_or_else(|_| PathBuf::from(pe)) == target
+            })
+        })
+    };
+    let step = std::time::Duration::from_secs(2);
+    let started = std::time::Instant::now();
+    let mut seen = false;
+    let mut launcher_code: Option<Option<i32>> = None;
+    loop {
+        if launcher_code.is_none()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            launcher_code = Some(status.code());
+        }
+        if running() {
+            seen = true;
+        } else if seen {
+            // the launcher may stay until the wrapper's Wine stops
+            std::thread::spawn(move || child.wait());
+            return Ok(Some(0));
+        } else if let Some(code) = launcher_code
+            && started.elapsed() > std::time::Duration::from_secs(60)
+        {
+            // the installer never showed up
+            return Ok(code);
+        }
+        std::thread::sleep(step);
+    }
 }
 
 /// The wrapper to run the game in, making the default one when needed.

@@ -1026,8 +1026,7 @@ pub fn close_game(db: &Db, shop: &str, object_id: &str) {
         // The game runs in a Sikarugir wrapper: stop the wrapper's Wine
         let prefs: Option<Value> = db.get(keys::USER_PREFERENCES);
         let wrapper =
-            sikarugir::chosen_wrapper(game.as_object(), prefs.as_ref().and_then(Value::as_object))
-                .unwrap_or_else(sikarugir::default_wrapper);
+            sikarugir::wrapper_for(game.as_object(), prefs.as_ref().and_then(Value::as_object));
         log::info!(
             "Closing {key}: stopping the Sikarugir wrapper {}",
             wrapper.display()

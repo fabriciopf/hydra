@@ -145,11 +145,8 @@ pub fn find_game_installer(folder: &Path) -> Option<PathBuf> {
     Some(best.path)
 }
 
-/// The download's installer (never on macOS).
+/// The download's installer (on macOS it runs in a Sikarugir wrapper).
 pub fn find_download_installer(download: Option<&Download>) -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        return None;
-    }
     let folder = download_folder_path(download?)?;
     if !folder.is_dir() {
         return None;
@@ -312,7 +309,8 @@ pub fn installer_target_directories(
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let directories = if cfg!(windows) {
         windows_target_directories(download_path, &env)
-    } else if cfg!(target_os = "linux") {
+    } else if cfg!(any(target_os = "linux", target_os = "macos")) {
+        // macOS: the Sikarugir wrapper's prefix
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default();
