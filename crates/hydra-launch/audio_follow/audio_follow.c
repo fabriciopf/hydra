@@ -7,23 +7,31 @@
 // on to the real AudioUnit, notes the streams opened on the default output
 // and moves them when the default changes.
 //
+// It looks at the default twice a second instead of waiting for CoreAudio's
+// notice of the change: a game Hydra had suspended (`pause_in_background.sh`)
+// while the output was switched did not act on it.
+//
+// What it does is in the system log:
+//   log show --last 10m --predicate 'subsystem == "gg.hydralauncher.audio-follow"'
+//
 // A stream opened on another device was a choice made in the game, and stays
 // there. The exception is a device that has been the default since the process
 // started: games keep the device they found first and open new streams on it.
 
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
-#include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <os/log.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
-#include <stdio.h>
-#include <stdlib.h>
+#include <unistd.h>
 
 #define EXPORT __attribute__((visibility("default")))
 #define MAX_STREAMS 256
 #define MAX_DEFAULTS 32
-#define RETRIES 5
+#define ATTEMPTS 10
+#define INTERVAL_US 500000
 
 struct stream {
     AudioUnit unit;
@@ -37,7 +45,6 @@ static struct stream streams[MAX_STREAMS];
 static AudioDeviceID defaults[MAX_DEFAULTS]; // every default seen, in order
 static int default_count;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
-static dispatch_queue_t queue;
 
 // The functions this library replaces, from the framework itself.
 static struct {
@@ -61,12 +68,10 @@ __attribute__((constructor)) static void find_real(void) {
     real.dispose = dlsym(toolbox, "AudioComponentInstanceDispose");
 }
 
-static void debug(const char *what, AudioDeviceID device, OSStatus status) {
-    static int enabled = -1;
-    if (enabled < 0) enabled = getenv("HYDRA_AUDIO_FOLLOW_DEBUG") != NULL;
-    if (enabled)
-        fprintf(stderr, "hydra-audio-follow: %s device=%u status=%d\n", what,
-                (unsigned)device, (int)status);
+static void note(const char *what, AudioDeviceID device, OSStatus status) {
+    static os_log_t log;
+    if (!log) log = os_log_create("gg.hydralauncher.audio-follow", "stream");
+    os_log(log, "%{public}s %u (status %d)", what, (unsigned)device, (int)status);
 }
 
 static AudioDeviceID current_default(void) {
@@ -115,7 +120,7 @@ static bool move(struct stream *stream, AudioDeviceID device) {
     OSStatus status = set_device(stream->unit, device);
     if (!status && stream->initialized) status = real.initialize(stream->unit);
     if (!status && stream->started) status = real.start(stream->unit);
-    debug("moved a stream to", device, status);
+    note("moving a stream to", device, status);
     if (!status) {
         stream->device = device;
         return true;
@@ -125,44 +130,52 @@ static bool move(struct stream *stream, AudioDeviceID device) {
     status = set_device(stream->unit, stream->device);
     if (!status && stream->initialized) status = real.initialize(stream->unit);
     if (!status && stream->started) status = real.start(stream->unit);
-    debug("put a stream back on", stream->device, status);
+    note("could not move; put the stream back on", stream->device, status);
     return false;
 }
 
-// Headphones that just connected may refuse the first attempts.
-static void follow_default(int retries) {
-    bool moved = true;
-    pthread_mutex_lock(&lock);
-    AudioDeviceID device = current_default();
-    if (device != kAudioObjectUnknown) {
+static void *follow_default(void *unused) {
+    (void)unused;
+    // Wine's signal handlers expect a Wine thread.
+    sigset_t all;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, NULL);
+    pthread_setname_np("hydra-audio-follow");
+
+    AudioDeviceID last = kAudioObjectUnknown;
+    int attempts = ATTEMPTS;
+    for (;; usleep(INTERVAL_US)) {
+        AudioDeviceID device = current_default();
+        if (device == kAudioObjectUnknown) continue;
+        if (device != last) {
+            note("the default output is", device, 0);
+            last = device;
+            attempts = ATTEMPTS;
+        }
+        // Headphones that just connected may refuse the first attempts.
+        if (!attempts) continue;
+        bool moved = true;
+        pthread_mutex_lock(&lock);
         remember_default(device);
         for (int i = 0; i < MAX_STREAMS; i++)
             if (streams[i].unit && streams[i].device != device)
                 moved &= move(&streams[i], device);
+        pthread_mutex_unlock(&lock);
+        attempts = moved ? ATTEMPTS : attempts - 1;
     }
-    pthread_mutex_unlock(&lock);
-    if (!moved && retries > 0)
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), queue, ^{
-            follow_default(retries - 1);
-        });
+    return NULL;
 }
 
 static void start_following(void) {
-    queue = dispatch_queue_create("gg.hydralauncher.audio-follow", NULL);
     pthread_mutex_lock(&lock);
     remember_default(current_default());
     pthread_mutex_unlock(&lock);
-    AudioObjectPropertyAddress address = {
-        kAudioHardwarePropertyDefaultOutputDevice,
-        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-    OSStatus status = AudioObjectAddPropertyListenerBlock(
-        kAudioObjectSystemObject, &address, queue,
-        ^(UInt32 count, const AudioObjectPropertyAddress *changed) {
-            (void)count;
-            (void)changed;
-            follow_default(RETRIES);
-        });
-    debug("listening to the default output", current_default(), status);
+    pthread_t thread;
+    int error = pthread_create(&thread, NULL, follow_default, NULL);
+    if (error)
+        note("no thread to follow the default output", 0, error);
+    else
+        pthread_detach(thread);
 }
 
 static bool is_output_only_hal(AudioUnit unit) {
@@ -197,7 +210,7 @@ EXPORT OSStatus AudioUnitSetProperty(
     OSStatus status =
         real.set_property(unit, property, scope, element, &device, size);
     if (status && device != asked) {
-        // not ready yet: the next change moves the stream
+        // not ready yet, but the stream has to open
         device = asked;
         status = real.set_property(unit, property, scope, element, &device, size);
     }
@@ -211,7 +224,7 @@ EXPORT OSStatus AudioUnitSetProperty(
     } else if (!status && stream) {
         *stream = (struct stream){0};
     }
-    debug(follow ? "following with a stream on" : "left a stream on", device,
+    note(follow ? "following with a stream on" : "left a stream on", device,
           status);
     pthread_mutex_unlock(&lock);
     return status;
