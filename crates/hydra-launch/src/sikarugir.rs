@@ -14,7 +14,8 @@
 //! "Program Flags", and the launcher runs it.
 //!
 //! While a game is not the frontmost app it is suspended
-//! (`pause_in_background.sh`).
+//! (`pause_in_background.sh`), and its sound follows the Mac's default output
+//! (`sikarugir_audio.rs`).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -433,6 +434,9 @@ pub fn launch(
             .cloned()
             .collect()
     };
+    if let Err(error) = crate::sikarugir_audio::install(wrapper) {
+        log::warn!("The game will not follow a change of sound output: {error}");
+    }
     let mut command = Command::new(launcher(wrapper));
     if flags.is_empty() {
         command.arg(executable);

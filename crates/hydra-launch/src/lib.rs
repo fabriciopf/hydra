@@ -24,6 +24,7 @@ mod process_snapshot;
 pub mod processes;
 pub mod shortcut;
 pub mod sikarugir;
+mod sikarugir_audio;
 pub mod steam_protocol;
 mod store_copies;
 pub mod tools;
