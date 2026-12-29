@@ -24,6 +24,7 @@ mod process_snapshot;
 pub mod processes;
 pub mod shortcut;
 pub mod sikarugir;
+mod sikarugir_audio;
 pub mod steam_protocol;
 mod store_copies;
 pub mod tools;
@@ -845,6 +846,7 @@ pub fn launch_game(
             overlay.started(Some(pid));
         }
         watcher::remember_launched_pid(&key, pid);
+        sikarugir::pause_in_background();
         return Ok(Launch::Started(Some(pid)));
     }
 
@@ -1031,6 +1033,7 @@ pub fn close_game(db: &Db, shop: &str, object_id: &str) {
             "Closing {key}: stopping the Sikarugir wrapper {}",
             wrapper.display()
         );
+        sikarugir::stop_background_pause();
         sikarugir::kill_wineserver(&wrapper);
         #[cfg(unix)]
         if let Some(pid) = watcher::launched_pid(&key) {

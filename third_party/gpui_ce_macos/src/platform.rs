@@ -574,6 +574,7 @@ impl Platform for MacPlatform {
             }
             let app_delegate_protocol = ProtocolObject::from_ref(&*app_delegate);
             app.as_super().setDelegate(Some(&app_delegate_protocol));
+            crate::touch_bar_guard::install();
 
             let self_ptr = self as *const Self as *mut c_void;
             app.ivars().platform.set(self_ptr);
